@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -117,6 +118,29 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def commit_pipeline(self, pipeline: 'Pipeline', *args, **kwargs) -> str:
+        """
+        Commit a pipeline of jobs to the queue.
+        The pipeline will execute all tasks sequentially on distributed workers,
+        with the output of each task passed as input to the next.
+        
+        A special manager job is created to coordinate the execution on worker nodes.
+        
+        Args:
+            pipeline: The pipeline to commit
+            *args: Initial arguments for the first task
+            **kwargs: Initial keyword arguments for the first task
+            
+        Returns:
+            The job ID of the pipeline manager job
+        """
+        with pipeline:
+            pipeline.set_initial_args(*args, **kwargs)
+            pipeline_job = pipeline.create_manager_job()
+            self._queue.enqueue(pipeline_job)
+        
+        return pipeline_job.job_id
 
     def __len__(self) -> int:
         return self._queue.size
