@@ -1,5 +1,6 @@
 import time
 import traceback
+import pickle
 from concurrent.futures import ProcessPoolExecutor
 from functools import wraps
 from typing import TYPE_CHECKING, Optional
@@ -12,6 +13,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -117,6 +119,104 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs) -> str:
+        """
+        Commit a pipeline of jobs to the queue.
+        The pipeline will execute jobs sequentially,
+        passing the output of each job to the next.
+        Returns the pipeline ID.
+        """
+        with pipeline:
+            # 存储pipeline信息到Redis
+            pipeline_info = {
+                'pipeline_id': pipeline.pipeline_id,
+                'jobs_count': len(pipeline.jobs),
+                'current_index': 0,
+                'initial_args': args,
+                'initial_kwargs': kwargs,
+                'status': 'pending'
+            }
+            
+            key = f"hive:pipeline:{pipeline.pipeline_id}"
+            self._queue.conn.hset(key, mapping={
+                'info': pickle.dumps(pipeline_info),
+                'jobs': pickle.dumps(pipeline.jobs)
+            })
+            
+            # 创建pipeline协调器任务
+            def pipeline_coordinator():
+                """pipeline协调器，按顺序执行任务"""
+                import time
+                from job_hive.core import Status
+                from job_hive.utils import get_now
+                
+                # 获取pipeline信息
+                pipeline_key = f"hive:pipeline:{pipeline.pipeline_id}"
+                pipeline_data = self._queue.conn.hgetall(pipeline_key)
+                
+                if not pipeline_data:
+                    return "Pipeline not found"
+                
+                info = pickle.loads(pipeline_data.get(b'info', b'{}'))
+                jobs = pickle.loads(pipeline_data.get(b'jobs', b'[]'))
+                
+                current_index = info.get('current_index', 0)
+                current_result = None
+                
+                # 执行第一个任务（使用初始参数）
+                if current_index < len(jobs):
+                    job = jobs[current_index]
+                    # 第一个任务使用初始参数
+                    job._args = info.get('initial_args', ())
+                    job._kwargs = info.get('initial_kwargs', {})
+                    
+                    # 执行任务
+                    try:
+                        current_result = job()
+                        current_index += 1
+                        info['current_index'] = current_index
+                    except Exception as e:
+                        info['status'] = 'failed'
+                        info['error'] = str(e)
+                        self._queue.conn.hset(pipeline_key, mapping={'info': pickle.dumps(info)})
+                        raise
+                
+                # 执行后续任务
+                while current_index < len(jobs):
+                    job = jobs[current_index]
+                    
+                    # 使用前一个任务的结果作为当前任务的参数
+                    if isinstance(current_result, tuple):
+                        job._args = current_result
+                    elif isinstance(current_result, dict):
+                        job._kwargs = current_result
+                    else:
+                        job._args = (current_result,)
+                    
+                    # 执行任务
+                    try:
+                        current_result = job()
+                        current_index += 1
+                        info['current_index'] = current_index
+                    except Exception as e:
+                        info['status'] = 'failed'
+                        info['error'] = str(e)
+                        self._queue.conn.hset(pipeline_key, mapping={'info': pickle.dumps(info)})
+                        raise
+                
+                # 更新pipeline状态
+                info['status'] = 'completed'
+                info['result'] = current_result
+                self._queue.conn.hset(pipeline_key, mapping={'info': pickle.dumps(info)})
+                
+                return current_result
+            
+            # 创建并提交pipeline协调器任务
+            coordinator_job = Job(pipeline_coordinator)
+            self._queue.enqueue(coordinator_job)
+        
+        return pipeline.pipeline_id
 
     def __len__(self) -> int:
         return self._queue.size

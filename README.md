@@ -77,6 +77,47 @@ if __name__ == '__main__':
     work.work(result_ttl=30)
 ```
 
+### Pipeline 任务流水线示例
+
+Pipeline 允许将多个任务按顺序执行，上一个任务的输出作为下一个任务的输入。
+
+```python
+from job_hive.queue import RedisQueue
+from job_hive import HiveWork, Pipeline
+
+work = HiveWork(queue=RedisQueue(name="test", host='192.168.11.157', password='yunhai'))
+
+
+@work.delay_task()
+def add_one(x):
+    return x + 1
+
+
+@work.delay_task()
+def multiply_by_two(x):
+    return x * 2
+
+
+@work.delay_task()
+def subtract_three(x):
+    return x - 3
+
+
+if __name__ == '__main__':
+    # 创建pipeline: (初始值 + 1) * 2 - 3
+    pipeline = Pipeline(
+        add_one,
+        multiply_by_two,
+        subtract_three
+    )
+    
+    # 提交pipeline，初始值为5
+    # 预期结果: ((5 + 1) * 2) - 3 = 9
+    pipeline_id = work.pipeline_commit(pipeline, 5)
+    print(f"Pipeline ID: {pipeline_id}")
+    work.work(result_ttl=30)
+```
+
 ## ⚙️ 配置说明
 
 ```python
