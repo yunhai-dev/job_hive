@@ -11,7 +11,7 @@ from job_hive.utils import get_now
 
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
-    from job_hive import Group
+    from job_hive import Group, Pipeline
 
 
 class HiveWork:
@@ -19,6 +19,7 @@ class HiveWork:
         self.logger: Optional[LiveLogger] = None
         self._queue = queue
         self._process_pool: Optional[ProcessPoolExecutor] = None
+        self._pipelines: dict = {}
 
     def push(self, func, *args, **kwargs) -> str:
         job = Job(func, *args, **kwargs)
@@ -61,6 +62,7 @@ Started work...
                         job.query["status"] = Status.SUCCESS.value
                         self.logger.info(f"Successes job: {job.job_id}")
                         self._queue.ttl(job.job_id, result_ttl)
+                        self._handle_pipeline_next(job)
                     except Exception as e:
                         job.query["error"] = "{}\n{}".format(e, traceback.format_exc())
                         job.query["status"] = Status.FAILURE.value
@@ -78,6 +80,29 @@ Started work...
                 run_jobs[job.job_id] = (future, job)
                 self._queue.update_status(job)
 
+    def _handle_pipeline_next(self, job: 'Job') -> None:
+        """
+        Handle the next job in a pipeline if the current job is part of one.
+        """
+        pipeline_id = job.query.get("pipeline_id")
+        if not pipeline_id:
+            return
+
+        pipeline_data = self._pipelines.get(pipeline_id)
+        if not pipeline_data:
+            return
+
+        pipeline = pipeline_data['pipeline']
+        if pipeline.has_next():
+            result = job.result
+            next_job = pipeline.get_next_job(result)
+            if next_job:
+                next_job.query['pipeline_id'] = pipeline_id
+                self._queue.enqueue(next_job)
+                self.logger.info(f"Pipeline {pipeline_id}: Enqueued next job {next_job.job_id}")
+        else:
+            self.logger.info(f"Pipeline {pipeline_id}: All jobs completed")
+
     def get_job(self, job_id: str) -> Optional['Job']:
         return self._queue.get_job(job_id)
 
@@ -88,6 +113,25 @@ Started work...
             if job.status in (Status.SUCCESS, Status.FAILURE):
                 return job
             time.sleep(5)
+
+    def wait_pipeline(self, pipeline_id: str) -> Optional['Job']:
+        """
+        Wait for all jobs in a pipeline to complete and return the final job result.
+        """
+        pipeline_data = self._pipelines.get(pipeline_id)
+        if not pipeline_data:
+            return None
+
+        pipeline = pipeline_data['pipeline']
+        job_ids = pipeline_data['job_ids']
+
+        last_job = None
+        for job_id in job_ids:
+            last_job = self.wait(job_id)
+            if last_job is None or last_job.status == Status.FAILURE:
+                return last_job
+
+        return last_job
 
     def task(self):
         def decorator(func):
@@ -117,6 +161,26 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline') -> str:
+        """
+        Commit a pipeline of jobs to the queue.
+        Only the first job is enqueued; subsequent jobs will be enqueued
+        after the previous job completes.
+        """
+        if len(pipeline) == 0:
+            raise ValueError("Pipeline must contain at least one job")
+
+        with pipeline:
+            first_job = pipeline.jobs[0]
+            pipeline_id = f"pipeline_{first_job.job_id}"
+            self._pipelines[pipeline_id] = {
+                'pipeline': pipeline,
+                'job_ids': [job.job_id for job in pipeline.jobs]
+            }
+            first_job.query['pipeline_id'] = pipeline_id
+            self._queue.enqueue(first_job)
+        return pipeline_id
 
     def __len__(self) -> int:
         return self._queue.size
