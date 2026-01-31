@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -117,6 +118,38 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs) -> str:
+        """
+        提交一个pipeline到队列中执行。
+        
+        Args:
+            pipeline: 要执行的Pipeline对象
+            *args: 传递给pipeline第一个任务的参数
+            **kwargs: 传递给pipeline第一个任务的关键字参数
+            
+        Returns:
+            pipeline任务的job_id
+        """
+        # 将pipeline转换为单个job
+        pipeline_job = pipeline.to_job(*args, **kwargs)
+        # 将job加入队列
+        self._queue.enqueue(pipeline_job)
+        return pipeline_job.job_id
+
+    def execute_distributed_pipeline(self, pipeline: 'DistributedPipeline', *args, **kwargs) -> any:
+        """
+        执行分布式Pipeline，每个任务都会被提交到队列中异步执行，并等待其完成后将结果传递给下一个任务。
+        
+        Args:
+            pipeline: 要执行的DistributedPipeline对象
+            *args: 传递给pipeline第一个任务的参数
+            **kwargs: 传递给pipeline第一个任务的关键字参数
+            
+        Returns:
+            最后一个任务的执行结果
+        """
+        return pipeline.execute_with_worker(self, *args, **kwargs)
 
     def __len__(self) -> int:
         return self._queue.size
