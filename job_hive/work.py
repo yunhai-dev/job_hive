@@ -2,16 +2,41 @@ import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
 from functools import wraps
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Any
 
 from job_hive.core import Status
 from job_hive.job import Job
 from job_hive.logger import LiveLogger
-from job_hive.utils import get_now
+from job_hive.utils import get_now, import_attribute
+
+
+def _pipeline_executor(pipeline):
+    """
+    Internal executor function that runs a pipeline of jobs sequentially,
+    passing each job's result as the next job's input.
+    """
+    if not pipeline.jobs:
+        return None
+    
+    result = None
+    for i, job in enumerate(pipeline.jobs):
+        func = import_attribute(job.func)
+        if hasattr(func, '__wrapped__'):
+            func = func.__wrapped__
+        
+        if i == 0:
+            result = func(*job._args, **job._kwargs)
+        else:
+            if isinstance(result, tuple):
+                result = func(*result)
+            else:
+                result = func(result)
+    
+    return result
 
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
-    from job_hive import Group
+    from job_hive import Group, Pipeline
 
 
 class HiveWork:
@@ -117,6 +142,20 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs):
+        """
+        Commit a pipeline of jobs to the queue.
+        """
+        with pipeline:
+            if pipeline.jobs:
+                first_job = pipeline.jobs[0]
+                first_job._args = args
+                first_job._kwargs = kwargs
+                pipeline_job = Job(_pipeline_executor, pipeline)
+                self._queue.enqueue(pipeline_job)
+                return pipeline_job.job_id
+        return None
 
     def __len__(self) -> int:
         return self._queue.size
