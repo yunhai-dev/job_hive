@@ -7,7 +7,7 @@ class LiveLogger(Logger):
     def __init__(self,
                  name: str = 'job_hive',
                  file: Optional[str] = None,
-                 logger_level: Union[DEBUG, INFO, WARNING, ERROR, CRITICAL] = INFO,
+                 logger_level: int = INFO,
                  level: int = 0,
                  logger_format: str = '[%(asctime)s] %(levelname)s: %(message)s',
                  ):

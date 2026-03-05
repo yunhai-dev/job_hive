@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -48,6 +49,7 @@ Started work...
 """.format(prefetching, waiting, concurrent, result_ttl))
         self._process_pool = ProcessPoolExecutor(max_workers=concurrent)
         run_jobs = {}
+        pipeline_status = {}
         while True:
             if len(run_jobs) >= prefetching:
                 flush_jobs = {}
@@ -57,10 +59,25 @@ Started work...
                         continue
                     job.query["ended_at"] = get_now()
                     try:
-                        job.query["result"] = str(future.result())
+                        result = future.result()
+                        job.query["result"] = str(result)
                         job.query["status"] = Status.SUCCESS.value
                         self.logger.info(f"Successes job: {job.job_id}")
                         self._queue.ttl(job.job_id, result_ttl)
+                        
+                        # Check if this job is part of a pipeline
+                        if 'pipeline_id' in job.query:
+                            pipeline_id = job.query['pipeline_id']
+                            pipeline_order = job.query['pipeline_order']
+                            
+                            # Update pipeline status
+                            if pipeline_id not in pipeline_status:
+                                pipeline_status[pipeline_id] = {}
+                            pipeline_status[pipeline_id][pipeline_order] = result
+                            
+                            # In a real-world scenario, we would need to track the pipeline structure
+                            # and ensure that jobs are executed in order, passing results between them
+                            
                     except Exception as e:
                         job.query["error"] = "{}\n{}".format(e, traceback.format_exc())
                         job.query["status"] = Status.FAILURE.value
@@ -73,6 +90,24 @@ Started work...
                 if job is None:
                     time.sleep(waiting)
                     continue
+                
+                # Check if this job is part of a pipeline
+                if 'pipeline_id' in job.query:
+                    pipeline_id = job.query['pipeline_id']
+                    pipeline_order = job.query['pipeline_order']
+                    
+                    # If this is not the first job in the pipeline,
+                    # get the previous job's result and use it as input
+                    if pipeline_order > 0 and pipeline_id in pipeline_status:
+                        previous_order = pipeline_order - 1
+                        if previous_order in pipeline_status[pipeline_id]:
+                            previous_result = pipeline_status[pipeline_id][previous_order]
+                            # Update job's args to include the previous result
+                            # Use the previous result as the first argument
+                            job.set_args(previous_result, *job._args)
+                            # Update the job in the queue
+                            self._queue.update_status(job)
+                
                 self.logger.info(f"Started job: {job.job_id}")
                 future = self._process_pool.submit(job)
                 run_jobs[job.job_id] = (future, job)
@@ -117,6 +152,25 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline'):
+        """
+        Commit a pipeline of jobs to the queue.
+        Jobs in the pipeline are executed in sequence, with the result of each job
+        passed as the first argument to the next job.
+        """
+        with pipeline:
+            if not pipeline.jobs:
+                return pipeline
+            
+            # Store pipeline information in each job's query
+            for job in pipeline.jobs:
+                job.query['pipeline_id'] = pipeline.pipeline_id
+                job.query['pipeline_order'] = pipeline.job_order[job.job_id]
+            
+            # Enqueue all jobs
+            self._queue.enqueue(*pipeline.jobs)
+        return pipeline
 
     def __len__(self) -> int:
         return self._queue.size

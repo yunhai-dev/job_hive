@@ -42,7 +42,11 @@ class Job:
 
     @property
     def status(self) -> Optional[Status]:
-        return Status(self.query.get("status", Status.PENDING.value))
+        status_value = self.query.get("status", Status.PENDING.value)
+        for status in Status:
+            if status.value == status_value:
+                return status
+        return Status.PENDING
 
     @property
     def result(self) -> Any:
@@ -61,7 +65,7 @@ class Job:
             "created_at": self.created_at,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
-            "status": self.status,
+            "status": str(self.status),
             "result": self._dumps(self.result),
             "error": self._dumps(self.error),
         }
@@ -103,6 +107,13 @@ class Job:
         if hasattr(func, '__wrapped__'):
             func = func.__wrapped__
         return func(*self._args, **self._kwargs)
+
+    def set_args(self, *args, **kwargs):
+        """
+        Sets the arguments for the job.
+        """
+        self._args = args
+        self._kwargs = kwargs
 
     def __repr__(self):
         return f"[Job {self.job_id}]"
