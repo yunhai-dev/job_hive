@@ -1,3 +1,4 @@
+import pickle
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
@@ -7,36 +8,12 @@ from typing import TYPE_CHECKING, Optional, Any
 from job_hive.core import Status
 from job_hive.job import Job
 from job_hive.logger import LiveLogger
-from job_hive.utils import get_now, import_attribute
-
-
-def _pipeline_executor(pipeline):
-    """
-    Internal executor function that runs a pipeline of jobs sequentially,
-    passing each job's result as the next job's input.
-    """
-    if not pipeline.jobs:
-        return None
-    
-    result = None
-    for i, job in enumerate(pipeline.jobs):
-        func = import_attribute(job.func)
-        if hasattr(func, '__wrapped__'):
-            func = func.__wrapped__
-        
-        if i == 0:
-            result = func(*job._args, **job._kwargs)
-        else:
-            if isinstance(result, tuple):
-                result = func(*result)
-            else:
-                result = func(result)
-    
-    return result
+from job_hive.utils import get_now
 
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
-    from job_hive import Group, Pipeline
+    from job_hive import Group
+    from job_hive.pipeline import Pipeline
 
 
 class HiveWork:
@@ -143,19 +120,48 @@ Started work...
             self._queue.enqueue(*group.jobs)
         return group
 
-    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs):
+    @staticmethod
+    def _execute_pipeline(serialized_jobs: bytes, initial_input: Any = None) -> Any:
         """
-        Commit a pipeline of jobs to the queue.
+        Static method to execute a pipeline of jobs.
+        This is used as the target function for pipeline job execution.
+
+        :param serialized_jobs: Pickle-serialized list of jobs
+        :param initial_input: Initial input for the first job
+        :return: Result of the last job in the pipeline
+        """
+        from job_hive.pipeline import Pipeline
+        from job_hive.job import Job
+
+        jobs = pickle.loads(serialized_jobs)
+        pipeline = Pipeline.__new__(Pipeline)
+        pipeline._jobs = jobs
+        pipeline._locked = True
+
+        return pipeline.execute(initial_input)
+
+    def pipeline_commit(self, pipeline: 'Pipeline', initial_input: Any = None) -> str:
+        """
+        Commit a pipeline of jobs to the queue as a single job.
+        Jobs will be executed sequentially, with each job's output
+        becoming the next job's input.
+
+        :param pipeline: The pipeline to commit
+        :param initial_input: The initial input for the first job in the pipeline
+        :return: The job_id of the pipeline job
         """
         with pipeline:
-            if pipeline.jobs:
-                first_job = pipeline.jobs[0]
-                first_job._args = args
-                first_job._kwargs = kwargs
-                pipeline_job = Job(_pipeline_executor, pipeline)
-                self._queue.enqueue(pipeline_job)
-                return pipeline_job.job_id
-        return None
+            # Serialize all jobs in the pipeline
+            serialized_jobs = pickle.dumps(pipeline.jobs)
+
+            # Create a single job that executes the entire pipeline
+            job = Job(
+                self._execute_pipeline,
+                serialized_jobs,
+                initial_input
+            )
+            self._queue.enqueue(job)
+            return job.job_id
 
     def __len__(self) -> int:
         return self._queue.size
