@@ -1,6 +1,6 @@
-from enum import StrEnum
+from enum import Enum
 
-class Status(StrEnum):
+class Status(str, Enum):
     PENDING = "pending"
     RUNNING = "running"
     SUCCESS = "success"

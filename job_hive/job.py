@@ -18,6 +18,33 @@ class Job:
             "created_at": get_now(),
         }
         self._kwargs = kwargs
+        self._pipeline_id: Optional[str] = None
+        self._next_job_id: Optional[str] = None
+        self._is_pipeline_job: bool = False
+
+    @property
+    def pipeline_id(self) -> Optional[str]:
+        return self._pipeline_id
+
+    @pipeline_id.setter
+    def pipeline_id(self, value: Optional[str]):
+        self._pipeline_id = value
+
+    @property
+    def next_job_id(self) -> Optional[str]:
+        return self._next_job_id
+
+    @next_job_id.setter
+    def next_job_id(self, value: Optional[str]):
+        self._next_job_id = value
+
+    @property
+    def is_pipeline_job(self) -> bool:
+        return self._is_pipeline_job
+
+    @is_pipeline_job.setter
+    def is_pipeline_job(self, value: bool):
+        self._is_pipeline_job = value
 
     @staticmethod
     def _get_func_path(func):
@@ -64,6 +91,9 @@ class Job:
             "status": self.status,
             "result": self._dumps(self.result),
             "error": self._dumps(self.error),
+            "pipeline_id": self._dumps(self._pipeline_id),
+            "next_job_id": self._dumps(self._next_job_id),
+            "is_pipeline_job": self._dumps(self._is_pipeline_job),
         }
 
     @staticmethod
@@ -77,6 +107,11 @@ class Job:
 
         for key in ["created_at", "ended_at", "started_at", "status", "result", "error"]:
             job.query[key] = obj.get(key, '')
+
+        # Load pipeline-related fields
+        job._pipeline_id = obj.get("pipeline_id")
+        job._next_job_id = obj.get("next_job_id")
+        job._is_pipeline_job = obj.get("is_pipeline_job", False)
         return job
 
     @staticmethod

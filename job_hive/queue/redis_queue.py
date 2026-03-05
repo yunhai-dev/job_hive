@@ -101,8 +101,11 @@ class RedisQueue(BaseQueue):
         job_decode_mapping = {}
         for key, value in job_mapping.items():
             key = as_string(key)
-            job_decode_mapping[key] = pickle.loads(value) if key in {'args', 'kwargs', 'result',
-                                                                     'error'} else as_string(value)
+            # Fields that need pickle deserialization
+            if key in {'args', 'kwargs', 'result', 'error', 'pipeline_id', 'next_job_id', 'is_pipeline_job'}:
+                job_decode_mapping[key] = pickle.loads(value)
+            else:
+                job_decode_mapping[key] = as_string(value)
         return job_decode_mapping
 
     @property

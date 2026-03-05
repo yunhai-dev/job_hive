@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -57,10 +58,13 @@ Started work...
                         continue
                     job.query["ended_at"] = get_now()
                     try:
-                        job.query["result"] = str(future.result())
+                        result = future.result()
+                        job.query["result"] = str(result)
                         job.query["status"] = Status.SUCCESS.value
                         self.logger.info(f"Successes job: {job.job_id}")
                         self._queue.ttl(job.job_id, result_ttl)
+                        # Handle pipeline: pass result to next job
+                        self._handle_pipeline_next_job(job, result)
                     except Exception as e:
                         job.query["error"] = "{}\n{}".format(e, traceback.format_exc())
                         job.query["status"] = Status.FAILURE.value
@@ -77,6 +81,32 @@ Started work...
                 future = self._process_pool.submit(job)
                 run_jobs[job.job_id] = (future, job)
                 self._queue.update_status(job)
+
+    def _handle_pipeline_next_job(self, current_job: Job, result: Any):
+        """
+        Handle the next job in a pipeline after current job completes.
+        If current job is part of a pipeline and has a next_job_id,
+        enqueue the next job with the current result as its input.
+        """
+        if not current_job.is_pipeline_job or not current_job.next_job_id:
+            return
+
+        next_job = self._queue.get_job(current_job.next_job_id)
+        if next_job is None:
+            self.logger.error(f"Pipeline next job not found: {current_job.next_job_id}")
+            return
+
+        # Pass the result as input to the next job
+        # If result is a tuple, unpack it as args
+        if isinstance(result, tuple):
+            next_job._args = result
+        else:
+            next_job._args = (result,)
+
+        # Update the job in Redis and enqueue it
+        self._queue.update_status(next_job)
+        self._queue.enqueue(next_job)
+        self.logger.info(f"Pipeline enqueued next job: {next_job.job_id}")
 
     def get_job(self, job_id: str) -> Optional['Job']:
         return self._queue.get_job(job_id)
@@ -117,6 +147,43 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *initial_args, **initial_kwargs):
+        """
+        Commit a pipeline of jobs to the queue.
+        The jobs will be executed sequentially, with each job's output
+        becoming the next job's input.
+
+        :param pipeline: Pipeline object containing jobs
+        :param initial_args: Initial arguments for the first job
+        :param initial_kwargs: Initial keyword arguments for the first job
+        :return: Pipeline object
+        """
+        with pipeline:
+            jobs = pipeline.jobs
+            if not jobs:
+                return pipeline
+
+            # Set up pipeline chain: link each job to the next one
+            for i, job in enumerate(jobs):
+                job.is_pipeline_job = True
+                job.pipeline_id = pipeline.pipeline_id
+
+                # Link current job to next job
+                if i < len(jobs) - 1:
+                    job.next_job_id = jobs[i + 1].job_id
+
+            # Set initial input for the first job
+            if initial_args or initial_kwargs:
+                first_job = jobs[0]
+                first_job._args = initial_args
+                first_job._kwargs = initial_kwargs
+
+            # Only enqueue the first job initially
+            # Subsequent jobs will be enqueued by _handle_pipeline_next_job
+            self._queue.enqueue(jobs[0])
+
+        return pipeline
 
     def __len__(self) -> int:
         return self._queue.size
