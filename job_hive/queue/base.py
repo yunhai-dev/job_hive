@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from job_hive.job import Job
+    from job_hive.pipeline import Pipeline
 
 
 class BaseQueue(metaclass=ABCMeta):
@@ -103,5 +104,54 @@ class BaseQueue(metaclass=ABCMeta):
         """
         pass
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        self.close()
+    @abstractmethod
+    def save_pipeline(self, pipeline: 'Pipeline'):
+        """
+        保存 pipeline 信息到队列
+
+        :param pipeline: Pipeline 对象
+        :return:
+        """
+        pass
+
+    @abstractmethod
+    def get_pipeline(self, pipeline_id: str) -> Optional[dict]:
+        """
+        获取 pipeline 信息
+
+        :param pipeline_id: Pipeline ID
+        :return: Pipeline 数据字典
+        """
+        pass
+
+    @abstractmethod
+    def update_pipeline(self, pipeline_id: str, pipeline_data: dict):
+        """
+        更新 pipeline 信息
+
+        :param pipeline_id: Pipeline ID
+        :param pipeline_data: Pipeline 数据字典
+        :return:
+        """
+        pass
+
+    @abstractmethod
+    def set_job_pipeline_mapping(self, job_id: str, pipeline_id: str):
+        """
+        设置 job 到 pipeline 的映射
+
+        :param job_id: Job ID
+        :param pipeline_id: Pipeline ID
+        :return:
+        """
+        pass
+
+    @abstractmethod
+    def get_pipeline_id_for_job(self, job_id: str) -> Optional[str]:
+        """
+        获取 job 所属的 pipeline ID
+
+        :param job_id: Job ID
+        :return: Pipeline ID 或 None
+        """
+        pass
