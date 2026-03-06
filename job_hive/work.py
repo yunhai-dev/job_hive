@@ -68,6 +68,9 @@ Started work...
                         self.logger.error(f"Failures job: {job.job_id}")
                     finally:
                         self._queue.update_status(job)
+                        # 检查是否是 Pipeline 任务
+                        if job.pipeline_id is not None:
+                            self._handle_pipeline_completion(job)
                 run_jobs = flush_jobs
             else:
                 job = self.pop()
@@ -126,53 +129,101 @@ Started work...
         """
         with pipeline:
             pipeline.initial_input = initial_input
-            self._execute_pipeline(pipeline)
+            pipeline.store_pipeline_info(self._queue)
+            
+            # 首先存储所有原始任务模板到 Redis
+            for job in pipeline.jobs:
+                job.pipeline_id = pipeline.pipeline_id
+                # 先保存原始任务（不作为待处理任务，只是模板）
+                self._queue.conn.hset(
+                    name=f"hive:pipeline:{pipeline.pipeline_id}:job_template:{job.job_id}",
+                    mapping=job.dumps()
+                )
+            
+            # 准备第一个任务
+            if len(pipeline.jobs) > 0:
+                first_job = pipeline.jobs[0]
+                # 创建任务副本
+                job_copy = copy.deepcopy(first_job)
+                job_copy.job_id = str(__import__('uuid').uuid4())  # 生成新的 job_id
+                job_copy.pipeline_id = pipeline.pipeline_id
+                job_copy.pipeline_step = 0
+                job_copy.pipeline_total_steps = len(pipeline.jobs)
+                
+                # 更新第一个任务的参数
+                if hasattr(job_copy, '_args') and job_copy._args:
+                    new_args = list(job_copy._args)
+                    if new_args and new_args[0] is None:
+                        new_args[0] = initial_input
+                    job_copy._args = tuple(new_args)
+                else:
+                    job_copy._args = (initial_input,)
+                
+                self._queue.enqueue(job_copy)
+        
         return pipeline
 
-    def _execute_pipeline(self, pipeline: 'Pipeline'):
+    def _handle_pipeline_completion(self, job: 'Job'):
         """
-        Execute a pipeline by running jobs sequentially.
+        Handle the completion of a job in a pipeline.
+        If there is a next step, enqueue it with the result of this job.
         """
-        current_input = pipeline.initial_input
+        pipeline_id = job.pipeline_id
+        current_step = job.pipeline_step
+        total_steps = job.pipeline_total_steps
         
-        while not pipeline.is_complete:
-            job = pipeline.current_job
-            
-            # Create a copy of the job and update its arguments with current input
-            job_copy = copy.deepcopy(job)
-            
-            # Update the job's arguments with the current input
-            if hasattr(job_copy, '_args') and job_copy._args:
-                # Replace the first argument with current input if it was None (placeholder)
-                new_args = list(job_copy._args)
-                if new_args and new_args[0] is None:
-                    new_args[0] = current_input
-                job_copy._args = tuple(new_args)
-            else:
-                # If no args, create args with current input
-                job_copy._args = (current_input,)
-            
-            # Enqueue and execute the job
-            self._queue.enqueue(job_copy)
-            self.logger.info(f"Pipeline {pipeline.pipeline_id}: Executing job {job_copy.job_id} (step {pipeline.current_task_index + 1}/{len(pipeline)})")
-            
-            # Wait for the job to complete
-            completed_job = self.wait(job_copy.job_id)
-            
-            if completed_job.status == Status.FAILURE:
-                self.logger.error(f"Pipeline {pipeline.pipeline_id}: Job {job_copy.job_id} failed, stopping pipeline")
-                return
-            
-            # Get the result and pass it to the next job
-            current_input = completed_job.result
-            self.logger.info(f"Pipeline {pipeline.pipeline_id}: Job {job_copy.job_id} completed with result: {current_input}")
-            
-            # Move to next job
-            pipeline.current_task_index += 1
+        if job.status == Status.FAILURE:
+            self.logger.error(f"Pipeline {pipeline_id}: Job failed at step {current_step + 1}/{total_steps}, stopping pipeline")
+            return
         
-        # Save the final result
-        pipeline.final_result = current_input
-        self.logger.info(f"Pipeline {pipeline.pipeline_id}: All jobs completed successfully, final result: {pipeline.final_result}")
+        # 存储当前步骤的结果
+        from job_hive.pipeline import Pipeline
+        result = job.result
+        try:
+            result = eval(result)
+        except:
+            pass
+        Pipeline.store_step_result(self._queue, pipeline_id, current_step, result)
+        
+        # 检查是否还有下一个步骤
+        if current_step + 1 < total_steps:
+            next_step = current_step + 1
+            self.logger.info(f"Pipeline {pipeline_id}: Preparing next step {next_step + 1}/{total_steps}")
+            
+            # 获取原始 Pipeline 任务列表
+            job_ids = Pipeline.get_pipeline_jobs(self._queue, pipeline_id)
+            if next_step < len(job_ids):
+                # 获取原始任务模板
+                original_job_id = job_ids[next_step]
+                # 从我们存储的模板中获取原始任务
+                job_mapping = self._queue.conn.hgetall(f"hive:pipeline:{pipeline_id}:job_template:{original_job_id}")
+                
+                if job_mapping:
+                    # 反序列化原始任务
+                    from job_hive.job import Job
+                    original_job = Job._loads(self._queue._transform_job_mapping(job_mapping))
+                    
+                    # 创建新的任务副本
+                    next_job = copy.deepcopy(original_job)
+                    next_job.job_id = str(__import__('uuid').uuid4())  # 生成新的 job_id
+                    next_job.pipeline_id = pipeline_id
+                    next_job.pipeline_step = next_step
+                    next_job.pipeline_total_steps = total_steps
+                    
+                    # 使用上一步的结果更新参数
+                    if hasattr(next_job, '_args') and next_job._args:
+                        new_args = list(next_job._args)
+                        if new_args and new_args[0] is None:
+                            new_args[0] = result
+                        next_job._args = tuple(new_args)
+                    else:
+                        next_job._args = (result,)
+                    
+                    # 入队下一个任务
+                    self._queue.enqueue(next_job)
+                    self.logger.info(f"Pipeline {pipeline_id}: Enqueued next step {next_step + 1}/{total_steps}")
+        else:
+            self.logger.info(f"Pipeline {pipeline_id}: All steps completed successfully, final result: {result}")
 
     def __len__(self) -> int:
         return self._queue.size

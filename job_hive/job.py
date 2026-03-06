@@ -18,6 +18,10 @@ class Job:
             "created_at": get_now(),
         }
         self._kwargs = kwargs
+        self.pipeline_id = None
+        self.pipeline_step = None
+        self.pipeline_total_steps = None
+        self.next_job_args = None
 
     @staticmethod
     def _get_func_path(func):
@@ -64,6 +68,10 @@ class Job:
             "status": self.status,
             "result": self._dumps(self.result),
             "error": self._dumps(self.error),
+            "pipeline_id": self._dumps(self.pipeline_id),
+            "pipeline_step": self._dumps(self.pipeline_step),
+            "pipeline_total_steps": self._dumps(self.pipeline_total_steps),
+            "next_job_args": self._dumps(self.next_job_args),
         }
 
     @staticmethod
@@ -77,6 +85,12 @@ class Job:
 
         for key in ["created_at", "ended_at", "started_at", "status", "result", "error"]:
             job.query[key] = obj.get(key, '')
+        
+        # 加载 Pipeline 相关字段
+        job.pipeline_id = obj.get("pipeline_id")
+        job.pipeline_step = obj.get("pipeline_step")
+        job.pipeline_total_steps = obj.get("pipeline_total_steps")
+        job.next_job_args = obj.get("next_job_args")
         return job
 
     @staticmethod
