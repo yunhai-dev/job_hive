@@ -2,7 +2,8 @@ import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
 from functools import wraps
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Any
+import copy
 
 from job_hive.core import Status
 from job_hive.job import Job
@@ -11,7 +12,7 @@ from job_hive.utils import get_now
 
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
-    from job_hive import Group
+    from job_hive import Group, Pipeline
 
 
 class HiveWork:
@@ -117,6 +118,61 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', initial_input: Any = None):
+        """
+        Commit a pipeline of jobs to the queue.
+        The pipeline will execute jobs sequentially, passing the result of one to the next.
+        """
+        with pipeline:
+            pipeline.initial_input = initial_input
+            self._execute_pipeline(pipeline)
+        return pipeline
+
+    def _execute_pipeline(self, pipeline: 'Pipeline'):
+        """
+        Execute a pipeline by running jobs sequentially.
+        """
+        current_input = pipeline.initial_input
+        
+        while not pipeline.is_complete:
+            job = pipeline.current_job
+            
+            # Create a copy of the job and update its arguments with current input
+            job_copy = copy.deepcopy(job)
+            
+            # Update the job's arguments with the current input
+            if hasattr(job_copy, '_args') and job_copy._args:
+                # Replace the first argument with current input if it was None (placeholder)
+                new_args = list(job_copy._args)
+                if new_args and new_args[0] is None:
+                    new_args[0] = current_input
+                job_copy._args = tuple(new_args)
+            else:
+                # If no args, create args with current input
+                job_copy._args = (current_input,)
+            
+            # Enqueue and execute the job
+            self._queue.enqueue(job_copy)
+            self.logger.info(f"Pipeline {pipeline.pipeline_id}: Executing job {job_copy.job_id} (step {pipeline.current_task_index + 1}/{len(pipeline)})")
+            
+            # Wait for the job to complete
+            completed_job = self.wait(job_copy.job_id)
+            
+            if completed_job.status == Status.FAILURE:
+                self.logger.error(f"Pipeline {pipeline.pipeline_id}: Job {job_copy.job_id} failed, stopping pipeline")
+                return
+            
+            # Get the result and pass it to the next job
+            current_input = completed_job.result
+            self.logger.info(f"Pipeline {pipeline.pipeline_id}: Job {job_copy.job_id} completed with result: {current_input}")
+            
+            # Move to next job
+            pipeline.current_task_index += 1
+        
+        # Save the final result
+        pipeline.final_result = current_input
+        self.logger.info(f"Pipeline {pipeline.pipeline_id}: All jobs completed successfully, final result: {pipeline.final_result}")
 
     def __len__(self) -> int:
         return self._queue.size
