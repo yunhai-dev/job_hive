@@ -3,10 +3,19 @@ from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from job_hive.job import Job
-    from job_hive.pipeline import Pipeline
 
 
 class BaseQueue(metaclass=ABCMeta):
+    """
+    队列基类 - 只负责 Job 的队列管理
+    
+    职责：
+    1. Job 的入队和出队
+    2. Job 状态管理
+    3. Job 存储和检索
+    
+    注意：Pipeline 管理由 PipelineStore 负责，不在此类中
+    """
 
     @abstractmethod
     def enqueue(self, *args: 'Job'):
@@ -101,57 +110,5 @@ class BaseQueue(metaclass=ABCMeta):
         关闭队列
 
         :return:
-        """
-        pass
-
-    @abstractmethod
-    def save_pipeline(self, pipeline: 'Pipeline'):
-        """
-        保存 pipeline 信息到队列
-
-        :param pipeline: Pipeline 对象
-        :return:
-        """
-        pass
-
-    @abstractmethod
-    def get_pipeline(self, pipeline_id: str) -> Optional[dict]:
-        """
-        获取 pipeline 信息
-
-        :param pipeline_id: Pipeline ID
-        :return: Pipeline 数据字典
-        """
-        pass
-
-    @abstractmethod
-    def update_pipeline(self, pipeline_id: str, pipeline_data: dict):
-        """
-        更新 pipeline 信息
-
-        :param pipeline_id: Pipeline ID
-        :param pipeline_data: Pipeline 数据字典
-        :return:
-        """
-        pass
-
-    @abstractmethod
-    def set_job_pipeline_mapping(self, job_id: str, pipeline_id: str):
-        """
-        设置 job 到 pipeline 的映射
-
-        :param job_id: Job ID
-        :param pipeline_id: Pipeline ID
-        :return:
-        """
-        pass
-
-    @abstractmethod
-    def get_pipeline_id_for_job(self, job_id: str) -> Optional[str]:
-        """
-        获取 job 所属的 pipeline ID
-
-        :param job_id: Job ID
-        :return: Pipeline ID 或 None
         """
         pass

@@ -2,7 +2,7 @@ from job_hive.queue import RedisQueue
 from job_hive import HiveWork, Job
 from job_hive import Group
 
-work = HiveWork(queue=RedisQueue(name="test", host='192.168.11.157', password='yunhai'))
+work = HiveWork(queue=RedisQueue(name="test", host='localhost', password=''))
 
 
 @work.delay_task()
