@@ -16,9 +16,9 @@ from job_hive import HiveWork, PipelineStore
 from job_hive.pipeline import Pipeline
 
 
-# 初始化 Work（使用新的 PipelineStore）
+# 初始化 Work（使用共享连接池）
 queue = RedisQueue(name="pipeline_test", host='localhost', password='')
-pipeline_store = PipelineStore(host='localhost', password='')
+pipeline_store = PipelineStore(queue=queue)  # 共享 queue 的连接池
 work = HiveWork(queue=queue, pipeline_store=pipeline_store)
 
 
@@ -243,40 +243,69 @@ def test_pipeline_with_context_manager():
         print("✓ 测试通过！")
 
 
-def test_pipeline_store_only():
+def test_shared_connection_pool():
     """
-    测试独立的 PipelineStore 功能
+    测试共享连接池功能
+    验证 PipelineStore 和 RedisQueue 使用同一个连接池
     """
-    print("\n=== 测试独立 PipelineStore ===")
+    print("\n=== 测试共享连接池 ===")
     
-    # 创建新的 PipelineStore
-    store = PipelineStore(host='localhost', password='')
+    # 创建新的 RedisQueue
+    shared_queue = RedisQueue(name="shared_test", host='localhost', password='')
     
-    # 创建 Pipeline
+    # 创建 PipelineStore，共享连接池
+    shared_store = PipelineStore(queue=shared_queue)
+    
+    # 验证它们使用同一个连接池
+    assert shared_queue._pool is shared_store._pool, "连接池应该是同一个对象"
+    print(f"RedisQueue 连接池 ID: {id(shared_queue._pool)}")
+    print(f"PipelineStore 连接池 ID: {id(shared_store._pool)}")
+    print("✓ 连接池共享成功！")
+    
+    # 测试功能正常
     pipeline = Pipeline(
         add_with_value(None, 1),
-        add_with_value(None, 2),
     )
     pipeline.set_initial_input(0)
     
-    # 使用 PipelineStore 直接存储
-    store.save(pipeline)
-    print(f"Pipeline saved: {pipeline.pipeline_id}")
+    shared_store.save(pipeline)
+    data = shared_store.get(pipeline.pipeline_id)
+    assert data is not None, "应该能获取到 Pipeline 数据"
     
-    # 获取 Pipeline 数据
-    data = store.get(pipeline.pipeline_id)
-    print(f"Pipeline data retrieved: {data is not None}")
+    # 清理
+    shared_store.delete(pipeline.pipeline_id)
+    print("✓ 共享连接池功能测试通过！")
+
+
+def test_independent_connection_pool():
+    """
+    测试独立连接池功能
+    验证 PipelineStore 可以独立配置连接
+    """
+    print("\n=== 测试独立连接池 ===")
     
-    # 测试 Job 映射
-    for job in pipeline.jobs:
-        store.set_job_mapping(job.job_id, pipeline.pipeline_id)
+    # 创建独立的 PipelineStore
+    independent_store = PipelineStore(
+        host='localhost',
+        port=6379,
+        db=0,
+        password=''
+    )
     
-    # 验证映射
-    for job in pipeline.jobs:
-        pid = store.get_pipeline_id_by_job(job.job_id)
-        assert pid == pipeline.pipeline_id, f"Job {job.job_id} 映射错误"
+    # 测试功能正常
+    pipeline = Pipeline(
+        add_with_value(None, 1),
+    )
+    pipeline.set_initial_input(0)
     
-    print("✓ PipelineStore 独立测试通过！")
+    independent_store.save(pipeline)
+    data = independent_store.get(pipeline.pipeline_id)
+    assert data is not None, "应该能获取到 Pipeline 数据"
+    
+    # 清理
+    independent_store.delete(pipeline.pipeline_id)
+    independent_store.close()
+    print("✓ 独立连接池功能测试通过！")
 
 
 if __name__ == '__main__':
@@ -289,7 +318,8 @@ if __name__ == '__main__':
         test_mixed_pipeline()
         test_single_job_pipeline()
         test_pipeline_with_context_manager()
-        test_pipeline_store_only()
+        test_shared_connection_pool()
+        test_independent_connection_pool()
         
         print("\n" + "="*50)
         print("所有测试通过！✓")

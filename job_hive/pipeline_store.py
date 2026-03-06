@@ -16,36 +16,57 @@ except ImportError:
 
 if TYPE_CHECKING:
     from job_hive.pipeline import Pipeline
+    from job_hive.queue import RedisQueue
 
 
 class PipelineStore:
     """
     独立的 Pipeline 数据存储管理类
     
-    负责：
+    职责：
     1. Pipeline 元数据的存储和读取
     2. Job 到 Pipeline 的映射管理
     3. Pipeline 状态管理
     
     注意：此类不管理 Job 队列，只管理 Pipeline 的协调数据
+    
+    连接池管理：
+    - 可以通过传入 RedisQueue 实例来共享连接池
+    - 也可以独立配置连接参数
     """
     
     def __init__(
         self,
+        queue: Optional['RedisQueue'] = None,
         host: str = "localhost",
         port: int = 6379,
         db: int = 0,
         password: str = None,
     ):
-        self._pool: redis.ConnectionPool = redis.ConnectionPool(
-            host=host,
-            port=port,
-            db=db,
-            password=password,
-        )
+        """
+        初始化 PipelineStore
+        
+        :param queue: RedisQueue 实例，如果提供则共享其连接池
+        :param host: Redis 主机（独立配置时使用）
+        :param port: Redis 端口（独立配置时使用）
+        :param db: Redis 数据库（独立配置时使用）
+        :param password: Redis 密码（独立配置时使用）
+        """
+        if queue is not None:
+            # 共享 RedisQueue 的连接池
+            self._pool = queue._pool
+        else:
+            # 独立创建连接池
+            self._pool: redis.ConnectionPool = redis.ConnectionPool(
+                host=host,
+                port=port,
+                db=db,
+                password=password,
+            )
     
     @property
     def conn(self):
+        """获取 Redis 连接"""
         return redis.Redis(connection_pool=self._pool)
     
     def _get_pipeline_key(self, pipeline_id: str) -> str:
@@ -210,5 +231,10 @@ class PipelineStore:
             self.update(pipeline_id, pipeline_data)
     
     def close(self):
-        """关闭存储连接"""
+        """
+        关闭存储连接
+        
+        注意：如果连接池是共享的（从 RedisQueue 传入），
+        则不应调用此方法，否则会影响 RedisQueue 的连接
+        """
         self._pool.close()
