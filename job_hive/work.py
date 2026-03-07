@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -31,7 +32,7 @@ class HiveWork:
     def work(self, prefetching: int = 1, waiting: int = 3, concurrent: int = 1, result_ttl: int = 24 * 60 * 60):
         self.logger = LiveLogger()
         self.logger.info(r"""
-   $$$$$\  $$$$$$\  $$$$$$$\          $$\   $$\ $$$$$$\ $$\    $$\ $$$$$$$$\ 
+   $$$$\  $$$$$$\  $$$$$$$\          $$\   $$\ $$$$$$\ $$\    $$\ $$$$$$$$\ 
    \__$$ |$$  __$$\ $$  __$$\         $$ |  $$ |\_$$  _|$$ |   $$ |$$  _____|
       $$ |$$ /  $$ |$$ |  $$ |        $$ |  $$ |  $$ |  $$ |   $$ |$$ |      
       $$ |$$ |  $$ |$$$$$$$\ |$$$$$$\ $$$$$$$$ |  $$ |  \$$\  $$  |$$$$$\    
@@ -117,6 +118,40 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline(self, *tasks):
+        """
+        Create a pipeline of tasks.
+        
+        Args:
+            *tasks: Callable objects representing the tasks in the pipeline.
+            
+        Returns:
+            A Pipeline object representing the pipeline of tasks.
+        """
+        from job_hive.pipeline import Pipeline
+        return Pipeline(*tasks)
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs):
+        """
+        Commit a pipeline of tasks to the queue.
+        
+        Args:
+            pipeline: A Pipeline object representing the pipeline of tasks.
+            *args: Positional arguments for the first task in the pipeline.
+            **kwargs: Keyword arguments for the first task in the pipeline.
+            
+        Returns:
+            The job ID of the pipeline task.
+        """
+        from job_hive.pipeline import Pipeline
+        with pipeline:
+            # Create a job with the Pipeline.execute static method and tasks
+            job = Job(Pipeline.execute, pipeline.tasks, *args, **kwargs)
+            # Enqueue the job
+            self._queue.enqueue(job)
+            # Return the job ID
+            return job.job_id
 
     def __len__(self) -> int:
         return self._queue.size
