@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -117,6 +118,69 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline(self, *tasks):
+        """
+        Create a pipeline of tasks.
+        
+        Args:
+            *tasks: Callable objects representing the tasks in the pipeline.
+            
+        Returns:
+            A Pipeline object representing the pipeline of tasks.
+        """
+        from job_hive.pipeline import Pipeline
+        return Pipeline(*tasks)
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs):
+        """
+        Commit a pipeline of tasks to the queue.
+        
+        Args:
+            pipeline: A Pipeline object representing the pipeline of tasks.
+            *args: Positional arguments for the first task in the pipeline.
+            **kwargs: Keyword arguments for the first task in the pipeline.
+            
+        Returns:
+            The job ID of the pipeline task.
+        """
+        with pipeline:
+            # Create a job with the pipeline tasks and initial arguments
+            job = Job(self._execute_pipeline, pipeline.tasks, *args, **kwargs)
+            # Enqueue the job
+            self._queue.enqueue(job)
+            # Return the job ID
+            return job.job_id
+    
+    @staticmethod
+    def _execute_pipeline(tasks, *args, **kwargs):
+        """
+        Execute a pipeline of tasks.
+        
+        Args:
+            tasks: List of callable objects representing the tasks in the pipeline.
+            *args: Positional arguments for the first task in the pipeline.
+            **kwargs: Keyword arguments for the first task in the pipeline.
+            
+        Returns:
+            The result of the last task in the pipeline.
+        """
+        # Get the initial input for the pipeline
+        if args:
+            result = args[0]
+        else:
+            result = None
+        
+        # Execute each task in the pipeline
+        for task in tasks:
+            if result is None:
+                # First task uses the original arguments
+                result = task(*args, **kwargs)
+            else:
+                # Subsequent tasks use the previous result as input
+                result = task(result)
+        
+        return result
 
     def __len__(self) -> int:
         return self._queue.size
