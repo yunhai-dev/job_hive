@@ -60,9 +60,14 @@ class RedisQueue(BaseQueue):
         job.query.clear()
 
     def clear(self):
-        for job_id in self.conn.lpop(self._queue_name, 0):
+        while True:
+            job_id = self.conn.lpop(self._queue_name)
+            if not job_id:
+                break
+            job_id = as_string(job_id)
             self.conn.hdel(
-                name=f"hive:job:{job_id}"
+                f"hive:job:{job_id}",
+                *self.conn.hkeys(f"hive:job:{job_id}")
             )
 
     def dequeue(self) -> Optional['Job']:
