@@ -11,7 +11,7 @@ from job_hive.utils import get_now
 
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
-    from job_hive import Group
+    from job_hive import Group, Pipeline
 
 
 class HiveWork:
@@ -117,6 +117,18 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs) -> str:
+        """
+        Commit a pipeline of jobs to the queue.
+        The pipeline will execute jobs in sequence, passing the result of 
+        each job as the input to the next one.
+        """
+        with pipeline:
+            jobs_data = pipeline.get_jobs_data()
+            job = Job(Pipeline.execute_pipeline, jobs_data, *args, **kwargs)
+            self._queue.enqueue(job)
+        return job.job_id
 
     def __len__(self) -> int:
         return self._queue.size
