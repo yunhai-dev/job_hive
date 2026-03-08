@@ -1,5 +1,5 @@
 import pickle
-from typing import Optional
+from typing import Optional, List, Tuple, Any
 
 from job_hive.queue.base import BaseQueue
 from job_hive.core import Status
@@ -114,6 +114,65 @@ class RedisQueue(BaseQueue):
 
     def is_empty(self) -> bool:
         return bool(self.conn.llen(self._queue_name))
+
+    def save_pipeline(self, pipeline_id: str, job_ids: List[str], result_ttl: int = 24 * 60 * 60):
+        """
+        Saves pipeline metadata to Redis.
+        """
+        pipeline_key = f"hive:pipeline:{pipeline_id}"
+        self.conn.hset(
+            name=pipeline_key,
+            mapping={
+                "job_ids": pickle.dumps(job_ids),
+                "current_index": pickle.dumps(0),
+                "result_ttl": pickle.dumps(result_ttl)
+            }
+        )
+        self.conn.expire(name=pipeline_key, time=result_ttl * 2)
+
+    def get_pipeline(self, pipeline_id: str) -> Optional[dict]:
+        """
+        Gets pipeline metadata from Redis.
+        """
+        pipeline_key = f"hive:pipeline:{pipeline_id}"
+        pipeline_data = self.conn.hgetall(name=pipeline_key)
+        if not pipeline_data:
+            return None
+        return {
+            "job_ids": pickle.loads(pipeline_data[b"job_ids"]),
+            "current_index": pickle.loads(pipeline_data[b"current_index"]),
+            "result_ttl": pickle.loads(pipeline_data[b"result_ttl"])
+        }
+
+    def update_pipeline_index(self, pipeline_id: str, new_index: int):
+        """
+        Updates the current index of a pipeline.
+        """
+        pipeline_key = f"hive:pipeline:{pipeline_id}"
+        self.conn.hset(
+            name=pipeline_key,
+            key="current_index",
+            value=pickle.dumps(new_index)
+        )
+
+    def link_job_to_pipeline(self, job_id: str, pipeline_id: str):
+        """
+        Links a job to a pipeline.
+        """
+        self.conn.hset(
+            name=f"hive:job:{job_id}",
+            key="pipeline_id",
+            value=pipeline_id
+        )
+
+    def get_job_pipeline_id(self, job_id: str) -> Optional[str]:
+        """
+        Gets the pipeline ID associated with a job.
+        """
+        job_data = self.conn.hgetall(name=f"hive:job:{job_id}")
+        if b"pipeline_id" in job_data:
+            return as_string(job_data[b"pipeline_id"])
+        return None
 
     def __repr__(self):
         return f"RedisQueue(name={self._queue_name})"

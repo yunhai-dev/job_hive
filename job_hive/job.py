@@ -75,8 +75,9 @@ class Job:
         )
         job.job_id = obj["job_id"]
 
-        for key in ["created_at", "ended_at", "started_at", "status", "result", "error"]:
-            job.query[key] = obj.get(key, '')
+        for key in ["created_at", "ended_at", "started_at", "status", "result", "error", "pipeline_id"]:
+            if key in obj:
+                job.query[key] = obj.get(key, '')
         return job
 
     @staticmethod
@@ -102,6 +103,8 @@ class Job:
         func = import_attribute(self.func)
         if hasattr(func, '__wrapped__'):
             func = func.__wrapped__
+        if args or kwargs:
+            return func(*args, **kwargs)
         return func(*self._args, **self._kwargs)
 
     def __repr__(self):
