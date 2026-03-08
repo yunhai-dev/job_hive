@@ -2,7 +2,7 @@ import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
 from functools import wraps
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Dict, Any
 
 from job_hive.core import Status
 from job_hive.job import Job
@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -19,6 +20,8 @@ class HiveWork:
         self.logger: Optional[LiveLogger] = None
         self._queue = queue
         self._process_pool: Optional[ProcessPoolExecutor] = None
+        # Store active pipelines for lookup during job execution
+        self._active_pipelines: Dict[int, 'Pipeline'] = {}
 
     def push(self, func, *args, **kwargs) -> str:
         job = Job(func, *args, **kwargs)
@@ -31,7 +34,7 @@ class HiveWork:
     def work(self, prefetching: int = 1, waiting: int = 3, concurrent: int = 1, result_ttl: int = 24 * 60 * 60):
         self.logger = LiveLogger()
         self.logger.info(r"""
-   $$$$$\  $$$$$$\  $$$$$$$\          $$\   $$\ $$$$$$\ $$\    $$\ $$$$$$$$\ 
+   $$$$\  $$$$$$\  $$$$$$$\          $$\   $$\ $$$$$$\ $$\    $$\ $$$$$$$$\ 
    \__$$ |$$  __$$\ $$  __$$\         $$ |  $$ |\_$$  _|$$ |   $$ |$$  _____|
       $$ |$$ /  $$ |$$ |  $$ |        $$ |  $$ |  $$ |  $$ |   $$ |$$ |      
       $$ |$$ |  $$ |$$$$$$$\ |$$$$$$\ $$$$$$$$ |  $$ |  \$$\  $$  |$$$$$\    
@@ -57,9 +60,14 @@ Started work...
                         continue
                     job.query["ended_at"] = get_now()
                     try:
-                        job.query["result"] = str(future.result())
+                        result = future.result()
+                        job.query["result"] = str(result)
                         job.query["status"] = Status.SUCCESS.value
                         self.logger.info(f"Successes job: {job.job_id}")
+                        
+                        # Handle pipeline: enqueue next job if this job is part of a pipeline
+                        self._handle_pipeline_completion(job, result)
+                        
                         self._queue.ttl(job.job_id, result_ttl)
                     except Exception as e:
                         job.query["error"] = "{}\n{}".format(e, traceback.format_exc())
@@ -77,6 +85,34 @@ Started work...
                 future = self._process_pool.submit(job)
                 run_jobs[job.job_id] = (future, job)
                 self._queue.update_status(job)
+
+    def _handle_pipeline_completion(self, job: 'Job', result: Any):
+        """
+        Handle pipeline job completion: if this job is part of a pipeline,
+        get the next job and enqueue it with the current result as its input.
+        """
+        pipeline_id = job.query.get('pipeline_id')
+        pipeline_index = job.query.get('pipeline_index')
+        
+        if pipeline_id is None or pipeline_index is None:
+            return
+        
+        # Look up the pipeline in active pipelines
+        pipeline = self._active_pipelines.get(pipeline_id)
+        if pipeline is None:
+            return
+        
+        # Get the next job in the pipeline
+        next_job = pipeline.get_next_job(pipeline_index, result)
+        
+        if next_job is not None:
+            # Enqueue the next job
+            self._queue.enqueue(next_job)
+            self.logger.info(f"Pipeline enqueued next job: {next_job.job_id} (index {pipeline_index + 1})")
+        else:
+            # Pipeline is complete, remove from active pipelines
+            del self._active_pipelines[pipeline_id]
+            self.logger.info(f"Pipeline {pipeline_id} completed successfully")
 
     def get_job(self, job_id: str) -> Optional['Job']:
         return self._queue.get_job(job_id)
@@ -117,6 +153,41 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs):
+        """
+        Commit a pipeline of jobs to the queue.
+        Jobs will be executed sequentially, with each job's output 
+        becoming the next job's input.
+        
+        Only the first job is enqueued initially. When it completes,
+        the next job is automatically enqueued with the previous result.
+        
+        Args:
+            pipeline: The Pipeline instance containing the jobs
+            *args: Initial arguments for the first job
+            **kwargs: Initial keyword arguments for the first job
+            
+        Returns:
+            The Pipeline instance
+        """
+        with pipeline:
+            # Set initial parameters for the first job
+            pipeline.set_initial_params(*args, **kwargs)
+            
+            # Prepare and get the first job
+            first_job = pipeline.prepare_first_job()
+            
+            if first_job is None:
+                raise ValueError("Pipeline has no jobs")
+            
+            # Register the pipeline as active
+            self._active_pipelines[id(pipeline)] = pipeline
+            
+            # Enqueue only the first job
+            self._queue.enqueue(first_job)
+            
+        return pipeline
 
     def __len__(self) -> int:
         return self._queue.size
