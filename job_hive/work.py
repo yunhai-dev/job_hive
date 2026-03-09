@@ -1,5 +1,6 @@
 import time
 import traceback
+import uuid
 from concurrent.futures import ProcessPoolExecutor
 from functools import wraps
 from typing import TYPE_CHECKING, Optional
@@ -12,6 +13,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -117,6 +119,25 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline'):
+        """
+        Commit a pipeline of jobs to the queue.
+        Jobs in a pipeline execute sequentially, with each job's result
+        passed as input to the next job.
+        """
+        with pipeline:
+            # Store pipeline metadata in the first job
+            if pipeline.jobs:
+                pipeline.jobs[0].query["pipeline_id"] = str(uuid.uuid4())
+                pipeline.jobs[0].query["pipeline_index"] = 0
+                pipeline.jobs[0].query["pipeline_total"] = len(pipeline.jobs)
+                for i, job in enumerate(pipeline.jobs[1:], start=1):
+                    job.query["pipeline_id"] = pipeline.jobs[0].query["pipeline_id"]
+                    job.query["pipeline_index"] = i
+                    job.query["pipeline_total"] = len(pipeline.jobs)
+            self._queue.enqueue(*pipeline.jobs)
+        return pipeline
 
     def __len__(self) -> int:
         return self._queue.size
