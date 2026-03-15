@@ -12,6 +12,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive.pipeline import Pipeline
 
 
 class HiveWork:
@@ -117,6 +118,33 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs):
+        """
+        Commit a pipeline of jobs to the queue.
+        将 Pipeline 中的任务按顺序提交到队列，并设置初始参数
+        :param pipeline: Pipeline 对象
+        :param args: 第一个任务的初始位置参数
+        :param kwargs: 第一个任务的初始关键字参数
+        :return: Pipeline 对象
+        """
+        with pipeline:
+            # 设置 Pipeline 的初始参数
+            pipeline.set_initial_params(*args, **kwargs)
+            # 将所有任务加入队列
+            self._queue.enqueue(*pipeline.jobs)
+        return pipeline
+
+    def pipeline(self, *jobs: 'Job'):
+        """
+        创建一个 Pipeline 并立即提交
+        快捷方法，用于快速创建并提交 Pipeline
+        :param jobs: 多个 Job 任务
+        :return: Pipeline 对象
+        """
+        from job_hive.pipeline import Pipeline
+        pipeline = Pipeline(*jobs)
+        return pipeline
 
     def __len__(self) -> int:
         return self._queue.size
