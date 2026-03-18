@@ -1,3 +1,4 @@
+import pickle
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
@@ -12,6 +13,7 @@ from job_hive.utils import get_now
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
     from job_hive import Group
+    from job_hive import Pipeline
 
 
 class HiveWork:
@@ -117,6 +119,45 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs):
+        """
+        Commit a pipeline of jobs to the queue.
+        The jobs will be executed sequentially, with each job's output
+        becoming the next job's input.
+
+        Args:
+            pipeline: The Pipeline instance containing the jobs
+            *args: Initial arguments for the first job
+            **kwargs: Initial keyword arguments for the first job
+
+        Returns:
+            The Pipeline instance with the job_id of the created pipeline job
+        """
+        with pipeline:
+            # Store the initial input in the pipeline
+            pipeline.set_initial_input(*args, **kwargs)
+
+            # Create a single job that will execute the entire pipeline
+            from job_hive.pipeline_executor import execute_pipeline_job
+
+            serialized_jobs = pipeline.serialize_jobs()
+            serialized_args = pickle.dumps(pipeline.initial_args)
+            serialized_kwargs = pickle.dumps(pipeline.initial_kwargs)
+
+            job = Job(
+                execute_pipeline_job,
+                serialized_jobs,
+                serialized_args,
+                serialized_kwargs
+            )
+
+            self._queue.enqueue(job)
+
+            # Store the job_id in the pipeline for reference
+            pipeline._pipeline_job_id = job.job_id
+
+        return pipeline
 
     def __len__(self) -> int:
         return self._queue.size
