@@ -190,9 +190,13 @@ Started work...
         return self
 
     def __del__(self):
-        if self._process_pool is None:
-            return
-        self._process_pool.shutdown()
+        # Backup cleanup mechanism, but __exit__ should be used for guaranteed cleanup
+        try:
+            if self._process_pool is not None:
+                self._process_pool.shutdown(wait=False)
+        except Exception:
+            # Ignore any errors during cleanup in __del__
+            pass
 
     def __repr__(self):
         return f"<HiveWork queue={self._queue}>"

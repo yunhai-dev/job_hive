@@ -1,8 +1,9 @@
 from abc import ABCMeta, abstractmethod
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Union
 
 if TYPE_CHECKING:
     from job_hive.job import Job
+    from job_hive.pipeline import PipelineJob
 
 
 class BaseQueue(metaclass=ABCMeta):
@@ -28,7 +29,7 @@ class BaseQueue(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def dequeue(self) -> Optional['Job']:
+    def dequeue(self) -> Optional[Union['Job', 'PipelineJob']]:
         """
         从队列中取出作业
 

@@ -79,10 +79,20 @@ class RedisQueue(BaseQueue):
         job.query.clear()
 
     def clear(self):
-        for job_id in self.conn.lpop(self._queue_name, 0):
-            self.conn.hdel(
-                name=f"hive:job:{job_id}"
-            )
+        """Clear all jobs from the queue."""
+        # Get all job IDs from the queue
+        job_ids = self.conn.lrange(self._queue_name, 0, -1)
+        # Delete all job hashes
+        for job_id in job_ids:
+            job_id = as_string(job_id)
+            # Check if it's a pipeline job
+            if job_id.startswith("pipeline:"):
+                pipeline_id = job_id[9:]
+                self.conn.hdel(f"hive:pipeline:{pipeline_id}")
+            else:
+                self.conn.hdel(f"hive:job:{job_id}")
+        # Clear the queue
+        self.conn.ltrim(self._queue_name, 1, 0)
 
     def dequeue(self) -> Optional[Union['Job', PipelineJob]]:
         item = self.conn.lpop(self._queue_name)
@@ -179,7 +189,7 @@ class RedisQueue(BaseQueue):
         self.conn.expire(name=f"hive:job:{job_id}", time=ttl)
 
     def is_empty(self) -> bool:
-        return bool(self.conn.llen(self._queue_name))
+        return self.conn.llen(self._queue_name) == 0
 
     def __repr__(self):
         return f"RedisQueue(name={self._queue_name})"

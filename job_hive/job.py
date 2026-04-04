@@ -85,9 +85,11 @@ class Job:
 
     @property
     def detail(self):
+        # Extract function name from the func path (module.qualname)
+        func_name = self.func.split('.')[-1] if '.' in self.func else self.func
         return json.dumps({
             "job_id": self.job_id,
-            "func": self.func.__name__,
+            "func": func_name,
             "args": str(self._args),
             "kwargs": str(self._kwargs),
             "created_at": self.created_at,
