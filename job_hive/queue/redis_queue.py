@@ -1,5 +1,5 @@
 import pickle
-from typing import Optional
+from typing import Optional, Union
 
 from job_hive.queue.base import BaseQueue
 from job_hive.core import Status
@@ -10,6 +10,8 @@ try:
     import redis
 except ImportError:
     raise ImportError('RedisQueue requires redis-py to be installed.')
+
+from job_hive.pipeline import PipelineJob
 
 
 class RedisQueue(BaseQueue):
@@ -48,6 +50,23 @@ class RedisQueue(BaseQueue):
             *(job.job_id for job in args)
         )
 
+    def enqueue_pipeline(self, pipeline_job: PipelineJob):
+        """
+        Enqueue a pipeline job to the queue.
+        Pipeline jobs are stored with a special prefix and executed sequentially.
+        """
+        pipeline_job.query['created_at'] = get_now()
+        # Store pipeline job with a special key prefix
+        self.conn.hset(
+            name=f"hive:pipeline:{pipeline_job.job_id}",
+            mapping=pipeline_job.dumps()
+        )
+        # Add to the queue with a special prefix to identify it as a pipeline
+        self.conn.rpush(
+            self._queue_name,
+            f"pipeline:{pipeline_job.job_id}"
+        )
+
     def remove(self, job: 'Job'):
         self.conn.hdel(
             name=f"hive:job:{job.job_id}"
@@ -65,21 +84,35 @@ class RedisQueue(BaseQueue):
                 name=f"hive:job:{job_id}"
             )
 
-    def dequeue(self) -> Optional['Job']:
-        job_id = self.conn.lpop(self._queue_name)
-        if not job_id:
+    def dequeue(self) -> Optional[Union['Job', PipelineJob]]:
+        item = self.conn.lpop(self._queue_name)
+        if not item:
             return None
-        job_id = as_string(job_id)
-        self.conn.hset(
-            name=f"hive:job:{job_id}",
-            mapping={
-                "status": Status.RUNNING.value,
-                "started_at": get_now()
-            }
-        )
+        item = as_string(item)
 
-        job_mapping = self.conn.hgetall(name=f"hive:job:{job_id}")
-        return Job._loads(self._transform_job_mapping(job_mapping))
+        # Check if it's a pipeline job
+        if item.startswith("pipeline:"):
+            pipeline_id = item[9:]  # Remove "pipeline:" prefix
+            self.conn.hset(
+                name=f"hive:pipeline:{pipeline_id}",
+                mapping={
+                    "status": Status.RUNNING.value,
+                    "started_at": get_now()
+                }
+            )
+            pipeline_mapping = self.conn.hgetall(name=f"hive:pipeline:{pipeline_id}")
+            return self._transform_pipeline_mapping(pipeline_mapping)
+        else:
+            job_id = item
+            self.conn.hset(
+                name=f"hive:job:{job_id}",
+                mapping={
+                    "status": Status.RUNNING.value,
+                    "started_at": get_now()
+                }
+            )
+            job_mapping = self.conn.hgetall(name=f"hive:job:{job_id}")
+            return Job._loads(self._transform_job_mapping(job_mapping))
 
     def update_status(self, job: 'Job'):
         self.conn.hset(
@@ -104,6 +137,39 @@ class RedisQueue(BaseQueue):
             job_decode_mapping[key] = pickle.loads(value) if key in {'args', 'kwargs', 'result',
                                                                      'error'} else as_string(value)
         return job_decode_mapping
+
+    def _transform_pipeline_mapping(self, pipeline_mapping: dict):
+        """Transform pipeline mapping from Redis to a PipelineJob object."""
+        from job_hive.pipeline import PipelineJob
+
+        pipeline_decode_mapping = {}
+        for key, value in pipeline_mapping.items():
+            key = as_string(key)
+            if key == 'jobs':
+                pipeline_decode_mapping[key] = pickle.loads(value)
+            elif key in {'result', 'error'}:
+                pipeline_decode_mapping[key] = pickle.loads(value)
+            else:
+                pipeline_decode_mapping[key] = as_string(value)
+        return PipelineJob._loads(pipeline_decode_mapping)
+
+    def update_pipeline_status(self, pipeline_job: PipelineJob):
+        """Update the status of a pipeline job in Redis."""
+        self.conn.hset(
+            name=f"hive:pipeline:{pipeline_job.job_id}",
+            mapping=pipeline_job.dumps()
+        )
+
+    def get_pipeline(self, pipeline_id: str) -> Optional[PipelineJob]:
+        """Get a pipeline job by its ID."""
+        pipeline_mapping = self.conn.hgetall(name=f"hive:pipeline:{pipeline_id}")
+        if not pipeline_mapping:
+            return None
+        return self._transform_pipeline_mapping(pipeline_mapping)
+
+    def ttl_pipeline(self, pipeline_id: str, ttl: int):
+        """Set TTL for a pipeline job."""
+        self.conn.expire(name=f"hive:pipeline:{pipeline_id}", time=ttl)
 
     @property
     def size(self) -> int:
