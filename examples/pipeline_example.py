@@ -1,0 +1,63 @@
+"""
+Pipeline 功能使用示例
+"""
+from job_hive.queue import RedisQueue
+from job_hive import HiveWork, Pipeline
+
+
+def main():
+    # 初始化 HiveWork
+    work = HiveWork(queue=RedisQueue(
+        name='pipeline_demo',
+        host='localhost',
+        port=6379,
+        db=0
+    ))
+
+    # 1. 定义任务函数
+    @work.delay_task()
+    def fetch_data(source: str) -> dict:
+        """模拟从数据源获取数据"""
+        print(f"Fetching data from {source}")
+        return {
+            'source': source,
+            'data': [1, 2, 3, 4, 5],
+            'timestamp': '2024-01-01'
+        }
+
+    @work.delay_task()
+    def process_data(data: dict) -> dict:
+        """处理数据 - 计算总和"""
+        print(f"Processing data: {data}")
+        data['sum'] = sum(data['data'])
+        data['processed'] = True
+        return data
+
+    @work.delay_task()
+    def save_result(result: dict) -> str:
+        """保存结果"""
+        print(f"Saving result: {result}")
+        return f"Result saved successfully! Sum: {result['sum']}"
+
+    # 2. 创建 Pipeline
+    # 依次执行: fetch_data → process_data → save_result
+    task1 = fetch_data('database')
+    task2 = process_data({})  # 占位参数，会被前一个任务的结果覆盖
+    task3 = save_result({})   # 占位参数，会被前一个任务的结果覆盖
+
+    pipeline = Pipeline(task1, task2, task3)
+
+    # 3. 设置第一个任务的输入参数
+    pipeline.set_initial_input('database')
+
+    # 4. 提交 Pipeline
+    job = work.pipeline_commit(pipeline)
+    print(f"Pipeline submitted with job ID: {job.job_id}")
+
+    # 5. 启动 worker 处理任务（在实际应用中通常在另一个进程中运行）
+    print("\nStarting worker to process pipeline...")
+    work.work(waiting=1, concurrent=1)
+
+
+if __name__ == '__main__':
+    main()
