@@ -46,19 +46,23 @@ def main():
         return f"Result saved successfully! Sum: {result['sum']}"
 
     # 2. 创建 Pipeline
-    # 依次执行: fetch_data → process_data → save_result
-    task1 = fetch_data('database')
-    task2 = process_data({})  # 占位参数，会被前一个任务的结果覆盖
-    task3 = save_result({})   # 占位参数，会被前一个任务的结果覆盖
+    # 注意：创建任务时使用任意占位参数，Pipeline 会自动覆盖为前一个任务的结果
+    task1 = fetch_data(None)
+    task2 = process_data(None)
+    task3 = save_result(None)
 
     pipeline = Pipeline(task1, task2, task3)
 
-    # 3. 设置第一个任务的输入参数
+    # 3. 设置第一个任务的输入参数（这是唯一真实需要的输入）
     pipeline.set_initial_input('database')
 
     # 4. 提交 Pipeline
     job = work.pipeline_commit(pipeline)
     print(f"Pipeline submitted with job ID: {job.job_id}")
+    print("\nPipeline will execute:")
+    print("  1. fetch_data('database')")
+    print("  2. process_data(result_from_fetch)")
+    print("  3. save_result(result_from_process)")
 
     # 5. 启动 worker 处理任务（在实际应用中通常在另一个进程中运行）
     print("\nStarting worker to process pipeline...")
