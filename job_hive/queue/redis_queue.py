@@ -88,9 +88,9 @@ class RedisQueue(BaseQueue):
             # Check if it's a pipeline job
             if job_id.startswith("pipeline:"):
                 pipeline_id = job_id[9:]
-                self.conn.hdel(f"hive:pipeline:{pipeline_id}")
+                self.conn.delete(f"hive:pipeline:{pipeline_id}")
             else:
-                self.conn.hdel(f"hive:job:{job_id}")
+                self.conn.delete(f"hive:job:{job_id}")
         # Clear the queue
         self.conn.ltrim(self._queue_name, 1, 0)
 

@@ -141,14 +141,15 @@ def test_pipeline_with_context_manager():
     job1 = Job(add_one, 10)
     job2 = Job(multiply_by_two)
 
-    with Pipeline(job1, job2) as pipeline_job:
-        print(f"Pipeline locked: {pipeline_job.lock}")
+    with Pipeline(job1, job2) as pipeline:
+        # Now pipeline is a Pipeline object, access lock via pipeline_job
+        print(f"Pipeline locked: {pipeline.pipeline_job.lock}")
 
-    print(f"Pipeline locked after exit: {pipeline_job.lock}")
+    print(f"Pipeline locked after exit: {pipeline.pipeline_job.lock}")
 
     # Try to add task after commit (should raise error)
     try:
-        pipeline_job.add_task(Job(subtract_three))
+        pipeline.add_task(Job(subtract_three))
         print("✗ Should have raised RuntimeError")
     except RuntimeError as e:
         print(f"✓ Correctly raised RuntimeError: {e}")

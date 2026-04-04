@@ -168,7 +168,10 @@ class Pipeline:
         return self._pipeline_job.jobs
 
     def __enter__(self):
-        return self._pipeline_job.__enter__()
+        # Enter the PipelineJob's context to lock it
+        self._pipeline_job.__enter__()
+        # Return self (Pipeline) so pipeline_commit can access pipeline_job property
+        return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         return self._pipeline_job.__exit__(exc_type, exc_val, exc_tb)
