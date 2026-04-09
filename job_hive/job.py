@@ -53,18 +53,18 @@ class Job:
         return self.query.get("error", None)
 
     def dumps(self) -> dict:
-        return {
+        # Start with all fields from query dictionary
+        data = {
             "job_id": self.job_id,
             "func": self.func,
             "args": self._dumps(self._args),
             "kwargs": self._dumps(self._kwargs),
-            "created_at": self.created_at,
-            "started_at": self.started_at,
-            "ended_at": self.ended_at,
-            "status": self.status,
-            "result": self._dumps(self.result),
-            "error": self._dumps(self.error),
         }
+        # Add all query fields (including pipeline_id, is_pipeline_job, etc.)
+        for key, value in self.query.items():
+            if key not in data:
+                data[key] = value
+        return data
 
     @staticmethod
     def _loads(obj: dict) -> 'Job':
@@ -75,8 +75,10 @@ class Job:
         )
         job.job_id = obj["job_id"]
 
-        for key in ["created_at", "ended_at", "started_at", "status", "result", "error"]:
-            job.query[key] = obj.get(key, '')
+        # Restore all query fields from the stored object
+        for key, value in obj.items():
+            if key not in ("job_id", "func", "args", "kwargs"):
+                job.query[key] = value
         return job
 
     @staticmethod

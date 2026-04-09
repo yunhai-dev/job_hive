@@ -11,7 +11,7 @@ from job_hive.utils import get_now
 
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
-    from job_hive import Group
+    from job_hive import Group, Pipeline
 
 
 class HiveWork:
@@ -48,6 +48,9 @@ Started work...
 """.format(prefetching, waiting, concurrent, result_ttl))
         self._process_pool = ProcessPoolExecutor(max_workers=concurrent)
         run_jobs = {}
+        # Track active pipelines: pipeline_id -> Pipeline instance
+        self._active_pipelines: dict[str, 'Pipeline'] = {}
+        
         while True:
             if len(run_jobs) >= prefetching:
                 flush_jobs = {}
@@ -57,14 +60,27 @@ Started work...
                         continue
                     job.query["ended_at"] = get_now()
                     try:
-                        job.query["result"] = str(future.result())
+                        result = future.result()
+                        job.query["result"] = str(result)
                         job.query["status"] = Status.SUCCESS.value
                         self.logger.info(f"Successes job: {job.job_id}")
                         self._queue.ttl(job.job_id, result_ttl)
+                        
+                        # Handle pipeline job completion
+                        pipeline_id = job.query.get("pipeline_id")
+                        if pipeline_id:
+                            self._handle_pipeline_job_completion(pipeline_id, job, result)
+                            
                     except Exception as e:
                         job.query["error"] = "{}\n{}".format(e, traceback.format_exc())
                         job.query["status"] = Status.FAILURE.value
                         self.logger.error(f"Failures job: {job.job_id}")
+                        
+                        # Handle pipeline job failure
+                        pipeline_id = job.query.get("pipeline_id")
+                        if pipeline_id:
+                            self._handle_pipeline_job_failure(pipeline_id, job, str(e))
+                            
                     finally:
                         self._queue.update_status(job)
                 run_jobs = flush_jobs
@@ -117,6 +133,99 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def _handle_pipeline_job_completion(self, pipeline_id: str, completed_job: 'Job', result: any):
+        """
+        Handle completion of a job that is part of a pipeline.
+        If there are more jobs in the pipeline, enqueue the next one with the result as input.
+        """
+        from job_hive.pipeline import Pipeline
+        # Get or create pipeline tracking info
+        if pipeline_id not in self._active_pipelines:
+            # Reconstruct pipeline from job info if needed
+            # For now, we track pipeline jobs by their pipeline_id
+            pass
+        # Check if this job has a next_job_id (set during pipeline_commit)
+        next_job_id = completed_job.query.get("next_pipeline_job_id")
+        if next_job_id:
+            next_job = self._queue.get_job(next_job_id)
+            if next_job:
+                # Set the result as the next job's input
+                if isinstance(result, (list, tuple)):
+                    next_job._args = result
+                else:
+                    next_job._args = (result,)
+                # Enqueue the next job
+                self._queue.enqueue(next_job)
+                self.logger.info(f"Enqueued next pipeline job: {next_job.job_id}")
+
+    def _handle_pipeline_job_failure(self, pipeline_id: str, failed_job: 'Job', error: str):
+        """
+        Handle failure of a job that is part of a pipeline.
+        Mark the entire pipeline as failed.
+        """
+        self.logger.error(f"Pipeline {pipeline_id} failed at job {failed_job.job_id}: {error}")
+        # Mark all remaining jobs in pipeline as skipped/failed
+        # This is handled by not enqueuing subsequent jobs
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs):
+        """
+        Commit a pipeline of jobs to the queue.
+        The jobs will be executed sequentially, with each job's output
+        passed as input to the next job.
+        
+        :param pipeline: Pipeline instance containing ordered jobs
+        :param args: Initial arguments for the first job
+        :param kwargs: Initial keyword arguments for the first job
+        :return: The pipeline instance
+        """
+        with pipeline:
+            jobs = pipeline.jobs
+            if not jobs:
+                raise ValueError("Pipeline must contain at least one job")
+            
+            # Set initial input for the first job
+            first_job = jobs[0]
+            if args:
+                first_job._args = args
+            if kwargs:
+                first_job._kwargs = {**first_job._kwargs, **kwargs}
+            
+            # Link jobs together and mark with pipeline info
+            for i, job in enumerate(jobs):
+                job.query["pipeline_id"] = pipeline.pipeline_id
+                job.query["is_pipeline_job"] = True
+                job.query["pipeline_index"] = i
+                job.query["pipeline_total"] = len(jobs)
+                
+                # Link to next job if not the last one
+                if i < len(jobs) - 1:
+                    next_job = jobs[i + 1]
+                    job.query["next_pipeline_job_id"] = next_job.job_id
+                else:
+                    job.query["is_last_pipeline_job"] = True
+            
+            # Store all jobs in Redis and enqueue only the first one
+            for i, job in enumerate(jobs):
+                # Store job data in Redis hash
+                job_data = job.dumps()
+                # Convert all values to bytes for Redis storage
+                redis_data = {}
+                for key, value in job_data.items():
+                    if isinstance(value, bytes):
+                        redis_data[key] = value
+                    else:
+                        redis_data[key] = str(value).encode('utf-8')
+                
+                self._queue.conn.hset(
+                    name=f"hive:job:{job.job_id}",
+                    mapping=redis_data
+                )
+                if i == 0:
+                    # Only enqueue the first job to the queue list
+                    self._queue.conn.rpush(self._queue._queue_name, job.job_id)
+            
+        return pipeline
 
     def __len__(self) -> int:
         return self._queue.size
