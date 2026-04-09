@@ -1,3 +1,4 @@
+from math import pi
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor
@@ -11,7 +12,7 @@ from job_hive.utils import get_now
 
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
-    from job_hive import Group
+    from job_hive import Group, Pipeline
 
 
 class HiveWork:
@@ -117,6 +118,20 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs) -> str:
+        """
+        Commit a pipeline of jobs to the queue.
+        The pipeline will execute jobs sequentially, passing the result of each
+        job as input to the next.
+        """
+        from job_hive.pipeline import _execute_pipeline
+        with pipeline:
+            # 创建一个新的job来执行整个pipeline
+            job_funcs = pipeline.get_job_funcs()
+            pipeline_job = Job(_execute_pipeline, job_funcs, args, kwargs)
+            self._queue.enqueue(pipeline_job)
+        return pipeline_job.job_id
 
     def __len__(self) -> int:
         return self._queue.size
