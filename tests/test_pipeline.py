@@ -2,7 +2,7 @@ from job_hive import HiveWork, Pipeline
 from job_hive.queue import RedisQueue
 
 # 1. 创建队列和 HiveWork 实例
-queue = RedisQueue(name='my_queue', host='localhost', port=6379, password='password')
+queue = RedisQueue('my_queue')
 work = HiveWork(queue)
 
 
