@@ -1,5 +1,5 @@
 import pickle
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 
 from job_hive.queue.base import BaseQueue
 from job_hive.core import Status
@@ -10,6 +10,9 @@ try:
     import redis
 except ImportError:
     raise ImportError('RedisQueue requires redis-py to be installed.')
+
+if TYPE_CHECKING:
+    from job_hive.pipeline import Pipeline
 
 
 class RedisQueue(BaseQueue):
@@ -117,3 +120,55 @@ class RedisQueue(BaseQueue):
 
     def __repr__(self):
         return f"RedisQueue(name={self._queue_name})"
+
+    def save_pipeline(self, pipeline: 'Pipeline'):
+        """Save pipeline information to Redis."""
+        pipeline_data = pipeline.to_dict()
+        # Store pipeline data
+        self.conn.hset(
+            name=f"hive:pipeline:{pipeline.pipeline_id}",
+            mapping={k: pickle.dumps(v) if isinstance(v, (list, bool)) or k in ['initial_args', 'initial_kwargs'] else v 
+                     for k, v in pipeline_data.items()}
+        )
+        # Store job_id to pipeline_id mapping for each job
+        for job in pipeline.jobs:
+            self.conn.hset(
+                name=f"hive:job:{job.job_id}",
+                mapping={"pipeline_id": pipeline.pipeline_id}
+            )
+
+    def get_pipeline(self, pipeline_id: str) -> Optional[dict]:
+        """Get pipeline information from Redis."""
+        data = self.conn.hgetall(name=f"hive:pipeline:{pipeline_id}")
+        if not data:
+            return None
+        result = {}
+        for k, v in data.items():
+            k = as_string(k)
+            if k in ['job_ids', 'initial_args', 'initial_kwargs', 'locked']:
+                result[k] = pickle.loads(v)
+            else:
+                result[k] = as_string(v)
+        return result
+
+    def update_pipeline_result(self, pipeline_id: str, job_id: str, result: any):
+        """Store the result of a pipeline job and update next job's args."""
+        # Store the result
+        self.conn.hset(
+            name=f"hive:pipeline:{pipeline_id}:results",
+            mapping={job_id: pickle.dumps(result)}
+        )
+
+    def get_pipeline_result(self, pipeline_id: str, job_id: str) -> any:
+        """Get the result of a pipeline job."""
+        result = self.conn.hget(name=f"hive:pipeline:{pipeline_id}:results", key=job_id)
+        if result:
+            return pickle.loads(result)
+        return None
+
+    def get_job_pipeline_id(self, job_id: str) -> Optional[str]:
+        """Get the pipeline ID for a job."""
+        pipeline_id = self.conn.hget(name=f"hive:job:{job_id}", key="pipeline_id")
+        if pipeline_id:
+            return as_string(pipeline_id)
+        return None

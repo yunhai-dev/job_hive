@@ -98,6 +98,23 @@ class Job:
             "error": self.error,
         }, indent=4, ensure_ascii=False)
 
+    def update_args(self, *args, **kwargs):
+        """
+        Updates the job's arguments.
+        """
+        self._args = args
+        self._kwargs = kwargs
+
+    @property
+    def args(self):
+        """Returns the job's positional arguments."""
+        return self._args
+
+    @property
+    def kwargs(self):
+        """Returns the job's keyword arguments."""
+        return self._kwargs
+
     def __call__(self, *args, **kwargs):
         func = import_attribute(self.func)
         if hasattr(func, '__wrapped__'):
