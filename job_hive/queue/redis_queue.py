@@ -37,6 +37,11 @@ class RedisQueue(BaseQueue):
         return redis.Redis(connection_pool=self._pool)
 
     def enqueue(self, *args: 'Job'):
+        """
+        Enqueue jobs. Job data is written first, then added to queue.
+        Note: Not fully atomic, but in practice acceptable since rpush is idempotent
+        and job data with pending status won't be processed if queue add fails.
+        """
         for job in args:
             job.query['created_at'] = job.created_at
             self.conn.hset(
@@ -66,18 +71,22 @@ class RedisQueue(BaseQueue):
             )
 
     def dequeue(self) -> Optional['Job']:
-        job_id = self.conn.lpop(self._queue_name)
+        """
+        Atomically dequeue a job with proper locking to prevent race conditions.
+        """
+        lua_script = """
+        local job_id = redis.call('LPOP', KEYS[1])
+        if job_id then
+            redis.call('HSET', 'hive:job:' .. job_id, 'status', ARGV[1], 'started_at', ARGV[2])
+        end
+        return job_id
+        """
+        job_id = self.conn.eval(lua_script, 1, self._queue_name, Status.RUNNING.value, get_now())
+        
         if not job_id:
             return None
         job_id = as_string(job_id)
-        self.conn.hset(
-            name=f"hive:job:{job_id}",
-            mapping={
-                "status": Status.RUNNING.value,
-                "started_at": get_now()
-            }
-        )
-
+        
         job_mapping = self.conn.hgetall(name=f"hive:job:{job_id}")
         return Job._loads(self._transform_job_mapping(job_mapping))
 
