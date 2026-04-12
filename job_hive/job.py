@@ -18,6 +18,9 @@ class Job:
             "created_at": get_now(),
         }
         self._kwargs = kwargs
+        self._next_job_id: Optional[str] = None
+        self._pipeline_id: Optional[str] = None
+        self._is_pipeline_task: bool = False  # True if this task receives previous result as first arg
 
     @staticmethod
     def _get_func_path(func):
@@ -52,6 +55,22 @@ class Job:
     def error(self) -> Any:
         return self.query.get("error", None)
 
+    @property
+    def next_job_id(self) -> Optional[str]:
+        return self._next_job_id
+
+    @next_job_id.setter
+    def next_job_id(self, value: Optional[str]):
+        self._next_job_id = value
+
+    @property
+    def pipeline_id(self) -> Optional[str]:
+        return self._pipeline_id
+
+    @pipeline_id.setter
+    def pipeline_id(self, value: Optional[str]):
+        self._pipeline_id = value
+
     def dumps(self) -> dict:
         return {
             "job_id": self.job_id,
@@ -61,9 +80,12 @@ class Job:
             "created_at": self.created_at,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
-            "status": self.status,
+            "status": self.status.value if self.status else Status.PENDING.value,
             "result": self._dumps(self.result),
             "error": self._dumps(self.error),
+            "next_job_id": self._next_job_id if self._next_job_id else "",
+            "pipeline_id": self._pipeline_id if self._pipeline_id else "",
+            "is_pipeline_task": "true" if self._is_pipeline_task else "false",
         }
 
     @staticmethod
@@ -77,6 +99,15 @@ class Job:
 
         for key in ["created_at", "ended_at", "started_at", "status", "result", "error"]:
             job.query[key] = obj.get(key, '')
+
+        job._next_job_id = obj.get("next_job_id") if obj.get("next_job_id") else None
+        job._pipeline_id = obj.get("pipeline_id") if obj.get("pipeline_id") else None
+        # Handle is_pipeline_task - could be bool or string from Redis
+        is_pipeline_val = obj.get("is_pipeline_task", False)
+        if isinstance(is_pipeline_val, str):
+            job._is_pipeline_task = is_pipeline_val.lower() == 'true'
+        else:
+            job._is_pipeline_task = bool(is_pipeline_val)
         return job
 
     @staticmethod
