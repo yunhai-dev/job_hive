@@ -11,7 +11,7 @@ from job_hive.utils import get_now
 
 if TYPE_CHECKING:
     from job_hive.queue import RedisQueue
-    from job_hive import Group
+    from job_hive import Group, Pipeline
 
 
 class HiveWork:
@@ -57,7 +57,7 @@ Started work...
                         continue
                     job.query["ended_at"] = get_now()
                     try:
-                        job.query["result"] = str(future.result())
+                        job.query["result"] = future.result()
                         job.query["status"] = Status.SUCCESS.value
                         self.logger.info(f"Successes job: {job.job_id}")
                         self._queue.ttl(job.job_id, result_ttl)
@@ -117,6 +117,16 @@ Started work...
         with group:
             self._queue.enqueue(*group.jobs)
         return group
+
+    def pipeline_commit(self, pipeline: 'Pipeline', *args, **kwargs) -> str:
+        """
+        Commit a pipeline of jobs to the queue.
+        The jobs will be executed in sequence, with each job's output as the next job's input.
+        """
+        with pipeline:
+            executor_job = pipeline.create_executor_job(*args, **kwargs)
+            self._queue.enqueue(executor_job)
+        return executor_job.job_id
 
     def __len__(self) -> int:
         return self._queue.size

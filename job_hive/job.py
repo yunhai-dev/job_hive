@@ -87,15 +87,15 @@ class Job:
     def detail(self):
         return json.dumps({
             "job_id": self.job_id,
-            "func": self.func.__name__,
+            "func": self.func.split('.')[-1] if '.' in self.func else self.func,
             "args": str(self._args),
             "kwargs": str(self._kwargs),
             "created_at": self.created_at,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
-            "status": self.status.value,
-            "result": self.result,
-            "error": self.error,
+            "status": self.status.value if hasattr(self.status, 'value') else self.status,
+            "result": str(self.result) if self.result is not None else None,
+            "error": str(self.error) if self.error is not None else None,
         }, indent=4, ensure_ascii=False)
 
     def __call__(self, *args, **kwargs):
